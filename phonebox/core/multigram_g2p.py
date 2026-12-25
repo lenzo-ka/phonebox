@@ -28,11 +28,13 @@ from typing import TYPE_CHECKING, Any
 
 from ..constants import (
     DEFAULT_MULTIGRAM_MIN_UNIT_MASS,
+    DEFAULT_NBEST_COUNT,
     DICT_ENCODING,
     EPSILON,
     FILE_ENCODING,
 )
 from ..lexicon import parse_dict_line
+from ..pronunciation_scoring import validate_score_method
 from ..utils.io import is_dict_comment
 from ..utils.logging_config import get_logger
 from .joint_decode import (
@@ -41,6 +43,7 @@ from .joint_decode import (
     joint_decode,
     validate_decode_beam,
 )
+from .joint_score import JointScore, JointScorer, MultigramScore
 from .multigram_align import MultigramAligner, Unit
 from .multigram_lm import (
     LETTER_JOIN,
@@ -69,6 +72,7 @@ def decode_phones(target: str) -> list[str]:
 class MultigramG2P:
     """n:m G2P: EM unit model + unit n-gram LM + joint Viterbi decode."""
 
+    model_type = "multigram"
     VERSION = "7"
     SCORING = "unit-lm-with-eos"
 
@@ -227,12 +231,50 @@ class MultigramG2P:
         Use :meth:`pronounce_letters` for an explicitly pre-cooked token
         sequence. Models without a preprocessor use lowercase characters.
         """
-        letters = (
+        return self.pronounce_letters(self._letters(word), word=word)
+
+    def _letters(self, word: str) -> list[str]:
+        return (
             self.preprocessor.cook_letters(word, g2p=True)
             if self.preprocessor is not None
             else list(word.lower())
         )
-        return self.pronounce_letters(letters, word=word)
+
+    def prepare_scorer(self, *, beam: int = 0) -> MultigramScorer:
+        """Index the current units for a batch. Keep the model fixed during use."""
+        return MultigramScorer(self, beam)
+
+    def joint_score(self, word: str, phones: list[str]) -> JointScore:
+        """Score only the supplied pair, without computing the spelling marginal."""
+        scorer = self.prepare_scorer()
+        return scorer.for_word(word).joint_score(scorer.target(phones))
+
+    def score_pronunciation_details(
+        self, word: str, phones: list[str], method: str = "geometric", *, beam: int = 0
+    ) -> MultigramScore:
+        """Score the conditional phone probability without exception lookup.
+
+        The spelling marginal takes O(L H U) LM calls for L cooked letters,
+        H histories per position and U matching units. Histories can grow
+        exponentially with LM order. Oversized higher-order layers raise
+        ValueError unless a positive beam explicitly requests approximation.
+        The saved one-best decode beam does not change scoring defaults.
+        """
+        return self.prepare_scorer(beam=beam).score_pronunciation_details(
+            word, phones, method
+        )
+
+    def score_pronunciation(
+        self, word: str, phones: list[str], method: str = "geometric", *, beam: int = 0
+    ) -> float:
+        """Return geometric compatibility or full conditional mass (product)."""
+        return self.score_pronunciation_details(word, phones, method, beam=beam).score
+
+    def pronounce_nbest(
+        self, word: str, n: int = DEFAULT_NBEST_COUNT, *, beam: int = 0
+    ) -> list[MultigramScore]:
+        """Rank distinct phone strings by conditional mass, ignoring exceptions."""
+        return self.prepare_scorer(beam=beam).pronounce_nbest(word, n)
 
     def prepare_predictor(self) -> MultigramPredictor:
         """Snapshot this model once for repeated prediction.
@@ -313,6 +355,7 @@ class MultigramG2P:
         if self.phoneset_name:
             meta["phoneset_name"] = self.phoneset_name
         if self.preprocessor is not None:
+            meta["remove_stress"] = self.preprocessor.remove_stress
             meta["letter_preprocessing"] = (
                 self.preprocessor.export_letter_preprocessing()
             )
@@ -328,10 +371,15 @@ class MultigramG2P:
 
     @classmethod
     def load(cls, path: str | Path) -> MultigramG2P:
-        path = Path(path)
+        model, _ = cls._load_with_lm_path(Path(path))
+        return model
+
+    @classmethod
+    def _load_with_lm_path(cls, path: Path) -> tuple[MultigramG2P, Path]:
+        """Return the actual LM input for output alias checks."""
         units_path = path.with_suffix(path.suffix + ".units.json")
         meta = json.loads(units_path.read_text(encoding=FILE_ENCODING))
-        if meta.get("version") != cls.VERSION:
+        if not isinstance(meta, dict) or meta.get("version") != cls.VERSION:
             raise ValueError(
                 "unsupported multigram model version; retrain and export "
                 f"with MultigramG2P v{cls.VERSION}"
@@ -376,7 +424,11 @@ class MultigramG2P:
                 raise ValueError("malformed letter_preprocessing metadata")
             from .vectorizer import Vectorizer
 
+            remove_stress = meta.get("remove_stress", False)
+            if type(remove_stress) is not bool:
+                raise ValueError("malformed remove_stress metadata")
             vectorizer = Vectorizer(
+                remove_stress=remove_stress,
                 locale=inst.locale,
                 phoneset_name=inst.phoneset_name or "ipa",
                 letter_preprocessing=snapshot,
@@ -386,7 +438,55 @@ class MultigramG2P:
                 raise ValueError("malformed policy_locale metadata")
             vectorizer.policy_locale = policy_locale
             inst.set_preprocessor(vectorizer)
-        return inst
+        return inst, lm_path
+
+
+class MultigramScorer:
+    """Reusable scoring index for a fixed model, caching one spelling at a time."""
+
+    model_type = "multigram"
+
+    def __init__(self, model: MultigramG2P, beam: int) -> None:
+        self.model = model
+        self.beam = validate_decode_beam(beam)
+        self.approximate = bool(beam)
+        self.index = _index_units(model.aligner.q, model._max_l)
+        self._last: tuple[str, JointScorer] | None = None
+
+    def for_word(self, word: str) -> JointScorer:
+        """Reuse spelling transitions and marginal for adjacent variants."""
+        cached = self._last
+        if cached is not None and cached[0] == word:
+            return cached[1]
+        vec = self.model.preprocessor
+        scorer = JointScorer(
+            self.model._letters(word),
+            self.index,
+            self.model.lm,
+            vec.uncook if vec else None,
+            self.beam,
+        )
+        self._last = word, scorer
+        return scorer
+
+    def target(self, phones: list[str]) -> tuple[str, ...]:
+        """Compare public tokens, expanding joined phones on both sides."""
+        vec = self.model.preprocessor
+        if vec is None:
+            return tuple(phones)
+        return tuple(vec.uncook(vec.cook_phones(vec.uncook(phones))))
+
+    def score_pronunciation_details(
+        self, word: str, phones: list[str], method: str = "geometric"
+    ) -> MultigramScore:
+        selected = validate_score_method(method)
+        return self.for_word(word).score(self.target(phones), selected)
+
+    def pronounce_nbest(
+        self, word: str, n: int = DEFAULT_NBEST_COUNT
+    ) -> list[MultigramScore]:
+        """Rank distinct strings using the prepared unit index."""
+        return self.for_word(word).nbest(n)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -430,6 +530,7 @@ class MultigramPredictor:
 __all__ = [
     "MultigramG2P",
     "MultigramPredictor",
+    "MultigramScorer",
     "encode_unit_letters",
     "encode_phones",
     "decode_phones",

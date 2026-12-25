@@ -3,6 +3,16 @@
 Phonebox is an alpha library. Each `0.X.0` release may break APIs and workflows;
 patch releases within a minor line are intended to remain compatible.
 
+## Unreleased
+
+- Score supplied multigram pronunciations with joint and conditional log
+  probabilities and a best alignment. Rank distinct n-best pronunciations
+  with forward rescoring and report approximate search or scoring.
+- Support multigram models in `score-prons`, `dict review` and `pronounce --nbest`.
+  Report the model type in scored JSON, JSONL and TSV. Preserve the stress
+  removal setting in multigram exports.
+- Add `find-suspicious --low --min-len` with the existing five-letter default.
+
 ## 0.3.0 — 2026-09-15
 
 ### Optional neural benchmark toolchain

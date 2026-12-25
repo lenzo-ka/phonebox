@@ -1,8 +1,8 @@
 # Review and reorder a pronunciation lexicon
 
-Review measures compatibility with a trained CART model. Low or zero support is
+Review measures compatibility with a trained CART or multigram model. Low or zero support is
 an invitation to inspect a variant, not proof that it is erroneous, an acronym,
-or a foreign word. Multigram candidate scoring is not supported by this workflow.
+or a foreign word.
 
 ```bash
 phonebox train --locale en --phoneset cmu --width 1 --no-prune \
@@ -12,6 +12,23 @@ phonebox dict review words.dict -m model.g2p.gz --format dict -o ranked.dict
 phonebox dict review words.dict -m model.g2p.gz --format dict \
   --no-number-senses -o ranked-bare.dict
 ```
+
+For a multigram model, pass the saved model stem or either sidecar to
+`dict review` or `score-prons`. The product score is the conditional probability
+of the supplied phones given the spelling. The default geometric score uses
+the number of cooked letters. See [multigram scoring](MULTIGRAM.md#score-a-supplied-pronunciation)
+for the exact calculation and the optional `--score-beam` approximation.
+
+```bash
+phonebox dict review words.dict -m joint.g2p --format json -o variants.json
+phonebox score-prons candidates.jsonl -m joint.g2p -o scored.jsonl
+phonebox find-suspicious scored.jsonl --low 0.05 --min-len 2
+```
+
+`find-suspicious --low` selects alphabetic words whose highest score falls
+below the threshold. The minimum length defaults to five letters. Set
+`--min-len 2` to include short words such as `of` and `to`, or `--min-len 1`
+to include single letters. This filter applies only to `--low`.
 
 CMUdict is a documented public input: fetch it with `phonebox dict fetch cmudict`
 and retain its downloaded license. Width1 is an explicit coarse spelling baseline;
@@ -46,7 +63,12 @@ and JSON provenance when interpreting or adopting a reordered dictionary.
 
 Default output is TSV, worst first, with columns:
 
-`score`, `entry`, `phones`, `word`, `rank`, `log_probability`, `status`, `source_lines`.
+`score`, `entry`, `phones`, `word`, `rank`, `log_probability`, `status`, `source_lines`, `model_type`, `approximate`.
+
+TSV, JSON and JSONL identify the model as `cart` or `multigram` and flag
+approximate scores. The same fields appear on each scored candidate JSONL
+entry. Dictionary output stays two fields and reports approximate ranking
+on standard error.
 
 The first three fields support numeric review and copying dictionary entries:
 
@@ -111,6 +133,8 @@ for line in format_lexicon_review(result, format="dict"):
 # to repeat bare spellings while retaining rank and origins.
 ```
 
+For multigram scoring, pass a `MultigramG2P` instance or its reusable
+`prepare_scorer()` result as the first argument.
 `review_lexicon_file` is the file convenience wrapper. APIs return structured
 records and do not print or write files. The CLI rejects output aliases of the
 lexicon, mapping, or model artifacts before opening output. Bad inputs/options

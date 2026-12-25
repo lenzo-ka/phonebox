@@ -106,6 +106,9 @@ def score_entries(
         result["prons"] = score_pronunciations(
             scorer, str(entry["word"]), list(entry["prons"]), method
         )
+        if hasattr(scorer, "model_type"):
+            result["model_type"] = scorer.model_type
+            result["approximate"] = getattr(scorer, "approximate", False)
         yield result
 
 
@@ -245,7 +248,7 @@ def _likelihood_key(
         return -math.inf
     return (
         log_probability
-        if within_word or method == "product"
+        if within_word or method == "product" or not positions
         else log_probability / positions
     )
 
@@ -264,6 +267,8 @@ class LexiconReviewRecord:
     method: str
     rank: int
     origins: tuple[LexiconEntry, ...]
+    model_type: str = "cart"
+    approximate: bool = False
 
     @property
     def entry(self) -> str:
@@ -290,6 +295,8 @@ class LexiconReviewRecord:
             "supported": self.supported,
             "positions": self.positions,
             "method": self.method,
+            "model_type": self.model_type,
+            "approximate": self.approximate,
             "rank": self.rank,
             "origins": [origin.to_dict() for origin in self.origins],
         }
@@ -305,6 +312,8 @@ class LexiconReviewResult:
     method: str
     order: str
     filtered: bool
+    model_type: str = "cart"
+    approximate: bool = False
 
     def to_dict(self, *, number_senses: bool = True) -> dict:
         """Return strict JSON values with the selected entry-label presentation."""
@@ -312,6 +321,8 @@ class LexiconReviewResult:
             "source_entries": self.source_entries,
             "unique_variants": self.unique_variants,
             "method": self.method,
+            "model_type": self.model_type,
+            "approximate": self.approximate,
             "order": self.order,
             "filtered": self.filtered,
             "records": [
@@ -340,9 +351,7 @@ def review_lexicon(
     """
     validate_score_method(method)
     if not callable(getattr(scorer, "score_pronunciation_details", None)):
-        raise ValueError(
-            "lexicon review requires detailed CART scoring; multigram scoring is unsupported"
-        )
+        raise ValueError("lexicon review requires detailed pronunciation scoring")
     if order not in {"worst", "variants"}:
         raise ValueError("order must be worst or variants")
     if threshold is not None and (
@@ -423,11 +432,15 @@ def review_lexicon(
                     method,
                     rank,
                     tuple(origins),
+                    details.model_type,
+                    getattr(details, "approximate", False),
                 )
             )
     if not entries:
         raise ValueError("no pronunciation entries to review")
     total = len(ranked)
+    model_type = ranked[0].model_type
+    approximate = ranked[0].approximate
     if order == "worst":
         ranked.sort(
             key=lambda record: (
@@ -446,6 +459,8 @@ def review_lexicon(
         method,
         order,
         threshold is not None or limit is not None,
+        model_type,
+        approximate,
     )
 
 
@@ -491,7 +506,7 @@ def format_lexicon_review(
             )
     elif format in {"tsv", "dict"}:
         if format == "tsv" and header:
-            yield "score\tentry\tphones\tword\trank\tlog_probability\tstatus\tsource_lines"
+            yield "score\tentry\tphones\tword\trank\tlog_probability\tstatus\tsource_lines\tmodel_type\tapproximate"
         for record in result.records:
             phones = " ".join(record.phones)
             if format == "dict":
@@ -508,6 +523,8 @@ def format_lexicon_review(
                     else repr(record.log_probability),
                     "supported" if record.supported else "unsupported",
                     ",".join(str(origin.line_number) for origin in record.origins),
+                    record.model_type,
+                    str(record.approximate).lower(),
                 ]
             if any("\t" in field or "\n" in field or "\r" in field for field in fields):
                 raise ValueError("review fields must not contain tabs or newlines")

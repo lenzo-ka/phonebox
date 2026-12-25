@@ -290,11 +290,9 @@ def test_empty_effective_pronunciation_is_reviewable_but_not_dictionary(
     assert "effective pronunciations" in capsys.readouterr().err
 
 
-def test_multigram_capability_is_rejected_clearly():
-    from phonebox import MultigramG2P
-
-    with pytest.raises(ValueError, match="multigram scoring is unsupported"):
-        review_lexicon(cast(PronunciationScorer, MultigramG2P()), ["a A"])
+def test_missing_scoring_capability_is_rejected_clearly():
+    with pytest.raises(ValueError, match="requires detailed pronunciation scoring"):
+        review_lexicon(cast(PronunciationScorer, object()), ["a A"])
 
 
 @pytest.mark.parametrize("target", [[], None, 3])
@@ -333,7 +331,7 @@ def test_cli_invalid_mapping_preserves_output(tmp_path, capsys, target):
     assert "phone mapping values" in capsys.readouterr().err
 
 
-def test_cli_rejects_actual_multigram_sidecars(tmp_path, capsys):
+def test_cli_scores_multigram_stem_and_sidecars(tmp_path, capsys):
     from phonebox import train_multigram
     from phonebox.cli.main import main
 
@@ -342,15 +340,19 @@ def test_cli_rejects_actual_multigram_sidecars(tmp_path, capsys):
     result = train_multigram(
         source, locale="en", em_iterations=1, output=tmp_path / "mg"
     )
-    output = tmp_path / "review.tsv"
-    output.write_text("keep")
-    for model in (result.units_path, result.lm_path):
-        assert (
-            main(["dict", "review", str(source), "-m", str(model), "-o", str(output)])
-            == 2
+    for model in (tmp_path / "mg", result.units_path, result.lm_path):
+        args = ["dict", "review", str(source), "-m", str(model)]
+        assert main([*args, "--format", "json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["model_type"] == "multigram" and not data["approximate"]
+        assert all(record["supported"] for record in data["records"])
+        assert main([*args, "--format", "jsonl", "--score-beam", "1"]) == 0
+        assert all(
+            json.loads(row)["approximate"]
+            for row in capsys.readouterr().out.splitlines()
         )
-        assert output.read_text() == "keep"
-        assert "multigram scoring is unsupported" in capsys.readouterr().err
+        assert main([*args, "-o", str(result.lm_path)]) == 2
+        assert "must differ" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
