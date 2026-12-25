@@ -95,8 +95,8 @@ prioritize manual review rather than declare errors or detect abbreviations.
 Phonebox `.g2p.gz`, `.jsonl`, and native `.cart` loading restore their embedded
 preprocessing metadata. Native CART probabilities are stored as float32, so
 round-trip numerical comparisons need tolerance. Metadata absent from an old
-artifact is not invented. Multigram candidate likelihood is unsupported; its
-EM unit distribution alone is not the full saved unit-language-model likelihood.
+artifact is not invented. [Multigram scoring](MULTIGRAM.md#score-a-supplied-pronunciation)
+sums complete joint-unit paths and normalizes by the spelling probability.
 
 ## Score candidate JSONL
 

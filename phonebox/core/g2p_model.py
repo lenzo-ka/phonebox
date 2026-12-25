@@ -66,6 +66,7 @@ class G2PDecisionTree:
     - G2P-specific scoring and evaluation
     """
 
+    model_type = "cart"
     VERSION = "1.2"
     _G2P_EXT = ".g2p"
 

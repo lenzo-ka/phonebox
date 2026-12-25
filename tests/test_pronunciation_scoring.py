@@ -103,7 +103,7 @@ def test_real_training_and_saved_score_fidelity(tmp_path, suffix, remove_stress)
     )
 
 
-def test_cli_numeric_json_and_mg_capability_error(tmp_path, capsys):
+def test_cli_numeric_json_and_invalid_multigram_version(tmp_path, capsys):
     dictionary = tmp_path / "tiny.dict"
     dictionary.write_text("cat K AE1 T\nbat B AE1 T\n")
     output = tmp_path / "model.g2p.gz"
@@ -113,12 +113,14 @@ def test_cli_numeric_json_and_mg_capability_error(tmp_path, capsys):
         json.dumps({"word": "cat", "prons": ["K AE1 T", "T AE1 K"]}) + "\n"
     )
     assert main(["score-prons", str(candidates), "-m", str(output)]) == 0
-    values = json.loads(capsys.readouterr().out)["prons"]
+    data = json.loads(capsys.readouterr().out)
+    assert data["model_type"] == "cart"
+    values = data["prons"]
     assert values == {"K AE1 T": 1.0, "T AE1 K": 0.0}
     stem = tmp_path / "mg"
     (tmp_path / "mg.units.json").write_text("{}")
     assert main(["score-prons", str(candidates), "-m", str(stem)]) == 2
-    assert "MultigramG2P scoring is unsupported" in capsys.readouterr().err
+    assert "unsupported multigram model version" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("suffix", [".g2p.gz", ".cart"])

@@ -1,4 +1,4 @@
-"""Exact ordered pronunciation mass under CART position emissions."""
+"""Pronunciation scores and ordered CART emission probabilities."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ SCORE_METHODS: tuple[ScoreMethod, ...] = ("geometric", "product")
 class PronunciationScore:
     """Model compatibility, with finite log mass retained after underflow."""
 
+    model_type = "cart"
+
     score: float
     probability: float
     log_probability: float | None
@@ -26,6 +28,7 @@ class PronunciationScore:
     def to_dict(self) -> dict[str, object]:
         """Return strict JSON-compatible values, including null for no path."""
         return {
+            "model_type": self.model_type,
             "score": self.score,
             "probability": self.probability,
             "log_probability": self.log_probability,
@@ -41,6 +44,14 @@ def validate_score_method(method: str) -> ScoreMethod:
     if method not in SCORE_METHODS:
         raise ValueError("method must be 'geometric' or 'product'")
     return cast(ScoreMethod, method)
+
+
+def add_log_mass(left: float | None, right: float) -> float:
+    """Accumulate finite log masses, with None representing no paths."""
+    if left is None:
+        return right
+    high, low = max(left, right), min(left, right)
+    return high + math.log1p(math.exp(low - high))
 
 
 def score_sequence(
@@ -71,12 +82,7 @@ def score_sequence(
                 if target[offset:end] != emission:
                     continue
                 candidate = mass + log_probability
-                previous = following.get(end)
-                if previous is None:
-                    following[end] = candidate
-                else:
-                    high, low = max(previous, candidate), min(previous, candidate)
-                    following[end] = high + math.log1p(math.exp(low - high))
+                following[end] = add_log_mass(following.get(end), candidate)
         masses = following
     log_mass = masses.get(len(target))
     if log_mass is None:

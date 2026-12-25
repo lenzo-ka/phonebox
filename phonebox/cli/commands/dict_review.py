@@ -1,16 +1,16 @@
-"""Review and reorder a lexicon using a saved CART model's compatibility scores."""
+"""Review and reorder a lexicon using a saved G2P model's compatibility scores."""
 
 from __future__ import annotations
 
 import json
+import sys
 from argparse import BooleanOptionalAction
 from pathlib import Path
 
-from ...converter import G2P
-from ...core.multigram_g2p import MultigramG2P
 from ...pronunciation_analysis import format_lexicon_review, review_lexicon_file
 from ...utils.io import open_output, paths_refer_to_same_file
 from ._common import expected_input_errors
+from ._scoring import add_score_beam, load_scorer
 
 
 def setup_dict_review_command(subparsers) -> None:
@@ -64,18 +64,14 @@ def setup_dict_review_command(subparsers) -> None:
         type=Path,
         help="JSON literal phone mapping before saved model cooking",
     )
+    add_score_beam(parser)
     parser.set_defaults(func=handle_dict_review)
 
 
 @expected_input_errors
 def handle_dict_review(args) -> int:
     """Load inputs, delegate review, and present data without changing sources."""
-    units, lm = MultigramG2P.export_paths(args.model)
-    if units.is_file() or args.model.name.endswith((".units.json", ".lm.json")):
-        raise ValueError(
-            "lexicon review supports CART models; multigram scoring is unsupported"
-        )
-    inputs = [args.lexicon, args.model, units, lm]
+    inputs = [args.lexicon, args.model]
     if args.phone_map is not None:
         inputs.append(args.phone_map)
     if args.output is not None and any(
@@ -94,7 +90,7 @@ def handle_dict_review(args) -> int:
         mapping = json.loads(args.phone_map.read_text(encoding="utf-8"))
         if not isinstance(mapping, dict):
             raise ValueError("phone mapping must be a JSON object")
-    scorer = G2P(model=args.model, use_dict_fallback=False)
+    scorer = load_scorer(args.model, args.output, args.score_beam)
     result = review_lexicon_file(
         scorer,
         args.lexicon,
@@ -104,6 +100,8 @@ def handle_dict_review(args) -> int:
         limit=args.limit,
         order=order,
     )
+    if args.format == "dict" and result.approximate:
+        print("Approximate multigram ranking", file=sys.stderr)
     lines = format_lexicon_review(
         result,
         format=args.format,

@@ -10,6 +10,7 @@ from pathlib import Path
 from ...core.nbest import validate_nbest_count
 from ...normalize import normalize_nfc
 from ...utils.io import is_dict_comment
+from ._scoring import add_score_beam
 
 
 def _multigram_sidecar(model_path: str | Path) -> Path:
@@ -72,6 +73,7 @@ def setup_pronounce_command(subparsers):
         "--phoneset",
         help="Phoneset for legacy MultigramG2P models without saved preprocessing",
     )
+    add_score_beam(pronounce_parser)
     pronounce_parser.set_defaults(func=handle_pronounce)
 
 
@@ -100,10 +102,18 @@ def handle_pronounce(args):
     model_path = Path(args.model)
     multigram = _multigram_sidecar(model_path).is_file()
 
+    beam = getattr(args, "score_beam", 0)
+    if beam and (not multigram or args.nbest is None or beam < 0):
+        print(
+            "Error: --score-beam requires multigram --nbest and a nonnegative integer",
+            file=sys.stderr,
+        )
+        return 2
+
     if multigram:
-        if args.nbest is not None or args.with_confidence:
+        if args.with_confidence:
             print(
-                "Error: n-best and confidence are not supported for MultigramG2P models",
+                "Error: confidence is not supported for MultigramG2P models",
                 file=sys.stderr,
             )
             return 1
@@ -135,7 +145,12 @@ def handle_pronounce(args):
                 file=sys.stderr,
             )
 
-        predictor = mg.prepare_predictor()
+        if args.nbest is not None:
+            if vec is not None:
+                mg.set_preprocessor(vec)
+            scorer = mg.prepare_scorer(beam=beam)
+        else:
+            predictor = mg.prepare_predictor()
 
         def pronounce_word(w: str) -> list[str]:
             if mg.preprocessor is not None:
@@ -175,10 +190,22 @@ def handle_pronounce(args):
             # N-best mode
             if args.nbest is not None:
                 if tree_g2p is None:
-                    raise RuntimeError("unreachable: n-best checked for multigram")
-                nbest = tree_g2p.pronounce_nbest(word, n=args.nbest)
-                for phones, score in nbest:
-                    print(f"{word}\t{' '.join(phones)}\t{score:.4f}")
+                    results = scorer.pronounce_nbest(word, args.nbest)
+                    if results and results[0].search_approximate:
+                        kind = (
+                            "search and scores" if results[0].approximate else "search"
+                        )
+                        print(
+                            f"{word}: approximate multigram n-best {kind}",
+                            file=sys.stderr,
+                        )
+                    for result in results:
+                        print(
+                            f"{word}\t{' '.join(result.phones)}\t{result.probability:.4f}"
+                        )
+                else:
+                    for phones, score in tree_g2p.pronounce_nbest(word, n=args.nbest):
+                        print(f"{word}\t{' '.join(phones)}\t{score:.4f}")
 
             # Confidence mode
             elif args.with_confidence:

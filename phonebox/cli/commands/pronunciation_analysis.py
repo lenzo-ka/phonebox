@@ -24,6 +24,7 @@ from ...pronunciation_analysis import (
 from ...pronunciation_scoring import SCORE_METHODS
 from ...utils.io import paths_refer_to_same_file
 from ._common import expected_input_errors
+from ._scoring import add_score_beam, load_scorer
 
 _METHODS = SCORE_METHODS
 
@@ -44,6 +45,7 @@ def _score_arguments(parser: argparse.ArgumentParser) -> None:
         default="geometric",
         help="Score combining method (default: geometric)",
     )
+    add_score_beam(parser)
     parser.set_defaults(func=handle_score_prons)
 
 
@@ -60,17 +62,9 @@ def handle_score_prons(args: argparse.Namespace) -> int:
             inputs.append(args.input)
         if any(paths_refer_to_same_file(source, args.output) for source in inputs):
             raise ValueError("score output must differ from the input and model")
-    model = Path(args.model)
-    if (
-        model.name.endswith((".units.json", ".lm.json"))
-        or model.with_suffix(model.suffix + ".units.json").is_file()
-    ):
-        raise ValueError(
-            "pronunciation scoring supports CART models only; MultigramG2P scoring is unsupported"
-        )
     print(f"Loading model {args.model}...", file=sys.stderr)
-    g2p = G2P(model=args.model, use_dict_fallback=False)
-    if not g2p.has_distributions:
+    g2p = load_scorer(Path(args.model), args.output, args.score_beam)
+    if isinstance(g2p, G2P) and not g2p.has_distributions:
         print("WARNING: Model does not have distributions!", file=sys.stderr)
         print("         Scores will be less meaningful.", file=sys.stderr)
     source = (
@@ -109,6 +103,13 @@ def _suspicious_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--threshold", type=float, default=0.05, help="Triage threshold"
     )
+    parser.add_argument(
+        "--min-len",
+        "--min-length",
+        type=int,
+        default=5,
+        help="Minimum alphabetic word length for --low (default: 5)",
+    )
     parser.set_defaults(func=handle_find_suspicious)
 
 
@@ -142,8 +143,10 @@ def handle_find_suspicious(args: argparse.Namespace) -> int:
             _print_prons(zero_result.pronunciations, zero_result.zero_pronunciations)
     elif args.low is not None:
         print(f"=== Words with max score < {args.low} ===\n")
+        if args.min_len < 0:
+            raise ValueError("minimum length must be nonnegative")
         low_results = sorted(
-            find_low_scores(_load(args.input), args.low),
+            find_low_scores(_load(args.input), args.low, min_len=args.min_len),
             key=lambda x: (x.score, x.word),
         )
         for low_result in low_results[: args.n]:

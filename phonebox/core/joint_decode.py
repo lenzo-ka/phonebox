@@ -8,7 +8,7 @@ one pass instead of greedy ``segment_letters`` + per-unit prediction.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from .multigram_align import EPS, Unit
 from .multigram_lm import SOS, MultigramLM, decode_unit_id, unit_id
@@ -22,6 +22,20 @@ def _index_units(q: dict[Unit, float], max_l: int) -> dict[str, list[Unit]]:
             continue
         index.setdefault(letters[0], []).append((letters, phones))
     return index
+
+
+def _matching_units(
+    letters: list[str],
+    i: int,
+    index: Mapping[str, Sequence[Unit]],
+    unit_ids: Mapping[Unit, str] | None = None,
+) -> Iterator[tuple[int, Unit, str]]:
+    """Yield the same ordered spelling edges for decoding and scoring."""
+    for unit in index.get(letters[i], ()):
+        chunk, _ = unit
+        end = i + len(chunk)
+        if list(chunk) == letters[i:end]:
+            yield end, unit, unit_ids[unit] if unit_ids is not None else unit_id(unit)
 
 
 # DP state is a tuple of the last ``order - 1`` unit ids ending at a position;
@@ -95,14 +109,10 @@ def _decode_prepared(
             layer = dict(
                 sorted(layer.items(), key=lambda item: item[1][0], reverse=True)[:beam]
             )
+        edges = list(_matching_units(letters, i, index, unit_ids))
         for state, (score, _prev_i, _prev_state, _uid) in layer.items():
             history = list(state)
-            for unit in index.get(letters[i], ()):
-                (L, P) = unit
-                j = i + len(L)
-                if j > n or list(L) != letters[i : i + len(L)]:
-                    continue
-                uid = unit_ids[unit] if unit_ids is not None else unit_id(unit)
+            for j, unit, uid in edges:
                 new_state = (state + (uid,))[-ctx_width:] if ctx_width else ()
                 new_score = score
                 if lm is not None:

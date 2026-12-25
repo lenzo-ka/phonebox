@@ -49,6 +49,8 @@ class G2P:
             print(f"{word}: {phones}")
     """
 
+    model_type = "cart"
+
     def __init__(
         self,
         model: str | Path | None = None,
